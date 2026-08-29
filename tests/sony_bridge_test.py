@@ -273,18 +273,78 @@ class Wh1000xm4(unittest.TestCase):
         self.assertIsNone(bridge_module.parse_ncasm(bytes([RET, 0x02, 0x01, 0x02])))
 
 
+class Wh1000xm6(unittest.TestCase):
+    """0x19, MDR v2 — mwikala. Frozen: change this only with an XM6 in hand.
+
+    The one headset so far that answers a candidate it does not implement: 0x17
+    comes back as zeroes and stays zeroes, so the block is dropped and the probe
+    goes on to the 0x19 that reports the truth.
+    """
+
+    HANDSHAKE = [0x01, 0x00, 0x03, 0x00, 0x30, 0x32, 0x00, 0x00]
+    # What 0x17 answers on this headset, whatever it is actually doing.
+    STUB = [RET, 0x17, 0x00, 0x00, 0x00, 0x00, 0x00]
+    # RET: settingType, on, noise cancelling, reserved, level 20, voice, reserved.
+    STATE = [RET, 0x19, 0x01, 0x01, 0x00, 0x00, 0x14, 0x00, 0x00]
+
+    def test_frozen_session(self):
+        s = Session()
+        s.receive(device_frame(self.HANDSHAKE))
+        self.assertEqual(s.sent, [[GET, 0x17]])
+
+        s.ack()
+        s.receive(device_frame(self.STUB))
+        # Answered, but with nothing worth reading: no line, and 0x17 is not
+        # taken as settled.
+        self.assertEqual(s.lines, [])
+        self.assertIsNone(s.bridge.inquired)
+
+        s.fire()
+        self.assertEqual(s.sent, [[GET, 0x17], [GET, 0x19]])
+
+        s.ack()
+        s.receive(device_frame(self.STATE))
+        self.assertEqual(s.bridge.inquired, 0x19)
+        self.assertEqual(s.lines, [{"modes": True, "mode": "anc",
+                                    "available": ["off", "anc", "ambient"],
+                                    "level": 20, "voice": False}])
+
+        for line in ("set off", "set anc", "set ambient", "level 5", "voice on"):
+            s.command(line)
+            s.ack()
+
+        # A level is an ambient request, so that one carries ambient whatever
+        # the headset last reported; the voice switch keeps the reported mode,
+        # which here is the noise cancelling the STATE above named.
+        self.assertEqual(s.sent[2:], [
+            [SET, 0x19, 0x01, 0, 0, 0x00, 20, 0, 0x00],
+            [SET, 0x19, 0x01, 1, 0, 0x00, 20, 0, 0x00],
+            [SET, 0x19, 0x01, 1, 1, 0x00, 20, 0, 0x00],
+            [SET, 0x19, 0x01, 1, 1, 0x00, 5, 0, 0x00],
+            [SET, 0x19, 0x01, 1, 0, 0x00, 20, 1, 0x00],
+        ])
+        self.assertEqual(len(s.lines), 1)
+
+        s.receive(device_frame([NTFY, 0x19, 0x01, 0x01, 0x01, 0x00,
+                                0x09, 0x01, 0x00]))
+        self.assertEqual(s.lines[-1], {"modes": True, "mode": "ambient",
+                                       "available": ["off", "anc", "ambient"],
+                                       "level": 9, "voice": True})
+        self.assertIsNone(s.bridge.exit_code)
+
+
 class CandidateOrder(unittest.TestCase):
     """The handshake orders the questions. It never removes one."""
 
     def test_v2_handshake_asks_v2_first_and_v1_last(self):
         s = Session()
         s.bridge.order_candidates(8)
-        self.assertEqual(s.bridge.candidates, (0x17, 0x15, 0x22, 0x02))
+        self.assertEqual(s.bridge.candidates, (0x17, 0x19, 0x15, 0x22, 0x02))
 
     def test_v1_handshake_asks_v1_first_and_v2_after(self):
         s = Session()
         s.bridge.order_candidates(4)
-        self.assertEqual(s.bridge.candidates, (0x02, 0x17, 0x15, 0x22))
+        self.assertEqual(s.bridge.candidates, (0x02, 0x17, 0x19, 0x15, 0x22))
 
     def test_a_short_handshake_still_reaches_the_v2_questions(self):
         """The invariant: a headset that answers 0x17 is asked 0x17.
@@ -319,8 +379,8 @@ class Silent(unittest.TestCase):
         for _ in bridge_module.CANDIDATES:
             s.ack()
             s.fire()
-        self.assertEqual(s.sent, [[GET, 0x17], [GET, 0x15], [GET, 0x22],
-                                  [GET, 0x02]])
+        self.assertEqual(s.sent, [[GET, 0x17], [GET, 0x19], [GET, 0x15],
+                                  [GET, 0x22], [GET, 0x02]])
         self.assertEqual(s.bridge.exit_code, bridge_module.EXIT_UNSUPPORTED)
 
 

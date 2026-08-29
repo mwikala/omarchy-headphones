@@ -119,6 +119,7 @@ NCASM_GET, NCASM_RET, NCASM_SET, NCASM_NTFY = 0x66, 0x67, 0x68, 0x69
 # would decode wrongly.
 #
 #   v2  0x17  the one the CH720N and the WH-1000XM5 answer
+#       0x19  the one the WH-1000XM6 answers
 #       0x15  what Gadgetbridge believes the CH720N uses
 #       0x22  ASM_SEAMLESS, the ambient-only models
 #   v1  0x02  NC + ASM, the one the WH-1000XM4 answers
@@ -127,7 +128,7 @@ NCASM_GET, NCASM_RET, NCASM_SET, NCASM_NTFY = 0x66, 0x67, 0x68, 0x69
 # is here: no headset on this desk or in a pull request has answered one, their
 # block lengths are unconfirmed, and a variant nobody has seen answered would be
 # a guess sent to somebody's working headphones.
-CANDIDATES_V2 = (0x17, 0x15, 0x22)
+CANDIDATES_V2 = (0x17, 0x19, 0x15, 0x22)
 CANDIDATES_V1 = (0x02,)
 CANDIDATES = CANDIDATES_V2 + CANDIDATES_V1
 
@@ -136,6 +137,7 @@ CANDIDATES = CANDIDATES_V2 + CANDIDATES_V1
 # ambient pass-through on and off, and there is no noise cancelling to select.
 AVAILABLE = {
     0x17: ["off", "anc", "ambient"],
+    0x19: ["off", "anc", "ambient"],
     0x15: ["off", "anc", "ambient"],
     0x22: ["off", "ambient"],
     0x02: ["off", "anc", "ambient"],
@@ -303,24 +305,35 @@ def parse_ncasm(payload, expect=None):
 
 
 def parse_ncasm_v2(payload):
-    """The v2 block: 0x17 and 0x22 are 6 bytes, 0x15 is 8.
+    """The v2 block: 0x17 and 0x22 are 6 bytes, 0x15 is 8, 0x19 is 9.
 
-    Focus-on-voice and the ambient level are the last two bytes of every one of
-    the three layouts, which is why they are read from the tail rather than from
-    an index that depends on the variant.
+    Focus-on-voice and the ambient level are the last two bytes of the first
+    three layouts, which is why they are read from the tail rather than from an
+    index that depends on the variant. 0x19 is the exception: two reserved bytes
+    follow them, so that one is read by index.
     """
     if len(payload) < 6:
         return None
     inquired = payload[1]
+    # The WH-1000XM6 answers 0x17 as well as its own 0x19 — with a block of
+    # zeroes, the settingType byte every real v2 block carries as 0x01 included,
+    # and it stays zeroes however the headset is driven. Dropping it leaves that
+    # candidate unanswered, so the probe moves on and reaches the 0x19 that does
+    # report the truth, rather than parking the panel on a permanent "off".
+    if inquired == 0x17 and payload[2] != 0x01:
+        return None
+    if inquired == 0x19 and len(payload) < 9:
+        return None
     on = payload[3] == 0x01
     # On 0x22 the master switch *is* the ambient switch; the other two layouts
     # carry the NC-versus-ambient choice in the byte after it.
     ambient = True if inquired == 0x22 else (len(payload) > 4 and payload[4] == 0x01)
+    voice, level = (payload[7], payload[6]) if inquired == 0x19 else (payload[-2], payload[-1])
     return {
         "inquired": inquired,
         "mode": "off" if not on else ("ambient" if ambient else "anc"),
-        "voice": payload[-2] == 0x01,
-        "level": payload[-1],
+        "voice": voice == 0x01,
+        "level": level,
         # Only the 0x15 layout has it, at the index the ambient fields follow.
         "ncValue": payload[5] if inquired == 0x15 and len(payload) > 7 else None,
     }
@@ -734,6 +747,12 @@ class Bridge:
             # Ambient-only: the master switch is the ambient switch, so "anc"
             # never reaches here (it is not in this variant's available list).
             return bytes([NCASM_SET, 0x22, 0x01, on, voice, level])
+        if self.inquired == 0x19:
+            # The XM6 block: the level and the voice flag sit ahead of two
+            # reserved bytes rather than at the tail, and the headset wants
+            # those back as it sent them.
+            return bytes([NCASM_SET, 0x19, 0x01, on, ambient, 0x00,
+                          level, voice, 0x00])
         return bytes([NCASM_SET, 0x17, 0x01, on, ambient, voice, level])
 
     def command(self, line):
