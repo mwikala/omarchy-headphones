@@ -682,6 +682,54 @@ capability bytes, same generation.
 SETs built on that `0x17` block were applied: Off, ANC and Ambient each
 landed. No other inquired type was answered, and nothing else was sent.
 
+### WH-1000XM6
+
+Confirmed on a **Sony WH-1000XM6** (`80:99:E7:F0:28:22`, modalias
+`usb:v054Cp0F8Ad0315`, firmware 3.1.5). It serves the same MDR v2 UUID
+(`956c7b26-…`, on RFCOMM channel 9) and the Fast Pair Message Stream
+(`df21fe2c-…`). Battery is one figure for the set.
+
+Handshake, 8 bytes so v2:
+
+```
+01 00 03 00 30 32 00 00
+```
+
+This one answers two inquired types, and only one of them means anything:
+
+```
+->  66 17                       GET
+<-  67 17 00 00 00 00 00        RET: zeroes, and zeroes it stays
+->  66 19                       GET
+<-  67 19 01 01 00 00 14 00 00  RET: changed, on, noise cancelling, level 20
+```
+
+The `0x17` block is not this headset's state. It came back as zeroes while the
+headphones were noise cancelling at level 20, and it read the same after every
+mode the panel can ask for — it never moved. `valueChangeStatus`, which the
+CH720N and the WH-1000XM5 both carry as `0x01`, is `0x00` in it, and that is
+what the bridge tests a `0x17` answer on before believing it. Without that test
+`0x17` wins the probe, the panel reads "off" for ever, and the SETs it sends
+land anyway — so the headset moves and the panel never follows.
+
+#### The 9-byte block
+
+```
+idx: 0    1     2                  3                 4          5         6      7                 8
+     cmd  0x19  valueChangeStatus  ncAsmTotalEffect  ncAsmMode  reserved  level  ambientSoundMode  reserved
+```
+
+The fields are the CH720N's in a different order: `level` and the Focus-on-Voice
+flag have swapped places, so they are read by index here rather than off the
+tail. Bytes 5 and 8 were `0x00` in everything this headset sent, in every mode.
+
+`level` clamps, which is how index 6 was pinned rather than guessed: a SET
+carrying `0x00` there reads back as `0x01`.
+
+SETs built on that block were applied — Off, ANC, Ambient, the level and the
+Focus-on-Voice switch each landed, and each came back as a `0x69` notification.
+No other inquired type was answered, and nothing else was sent.
+
 ### WH-1000XM4
 
 Confirmed on a **Sony WH-1000XM4** (`94:DB:56:D0:F0:F0`, modalias
